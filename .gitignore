@@ -1,0 +1,12 @@
+# Binaries
+/url-shortener
+
+# Environment
+.env
+
+# Go
+vendor/
+go.sum
+
+# OS
+.DS_Store

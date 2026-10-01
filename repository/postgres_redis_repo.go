@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/portfolio/url-shortener/domain"
+	"github.com/HamidKhan1001/url_shortner/domain"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
@@ -27,6 +27,9 @@ func NewPostgresRedisRepo(db *gorm.DB, cache *redis.Client) domain.URLRepository
 func (r *postgresRedisRepo) Create(ctx context.Context, url *domain.URL) error {
 	// Insert into PostgreSQL
 	if err := r.db.WithContext(ctx).Create(url).Error; err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return domain.ErrCodeConflict
+		}
 		return err
 	}
 
@@ -48,15 +51,15 @@ func (r *postgresRedisRepo) GetByShortCode(ctx context.Context, shortCode string
 		if err := json.Unmarshal([]byte(cachedData), &url); err == nil {
 			return &url, nil // Cache Hit
 		}
-	} else if !errors.Is(err, redis.Nil) {
-		// Log cache error in a real app, but proceed to DB fallback for high availability
 	}
+	// On a miss or a Redis error, fall back to PostgreSQL so a cache outage
+	// degrades latency rather than availability.
 
 	// 2. Cache Miss - Get from Database
 	var url domain.URL
 	if err := r.db.WithContext(ctx).Where("short_code = ?", shortCode).First(&url).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errors.New("url not found")
+			return nil, domain.ErrNotFound
 		}
 		return nil, err
 	}
@@ -83,7 +86,7 @@ func (r *postgresRedisRepo) GetByLongURL(ctx context.Context, longURL string) (*
 	var url domain.URL
 	if err := r.db.WithContext(ctx).Where("long_url = ?", longURL).First(&url).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errors.New("url not found")
+			return nil, domain.ErrNotFound
 		}
 		return nil, err
 	}

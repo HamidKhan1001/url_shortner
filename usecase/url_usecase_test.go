@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/portfolio/url-shortener/domain"
+	"github.com/HamidKhan1001/url_shortner/domain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 )
@@ -44,7 +44,7 @@ func TestShortenURL_Success(t *testing.T) {
 	longURL := "https://www.example.com/very/long/path"
 
 	// Mock GetByLongURL to return not found (meaning it's a new URL)
-	mockRepo.On("GetByLongURL", ctx, longURL).Return((*domain.URL)(nil), errors.New("not found"))
+	mockRepo.On("GetByLongURL", ctx, longURL).Return((*domain.URL)(nil), domain.ErrNotFound)
 
 	// Mock Create to succeed
 	mockRepo.On("Create", ctx, mock.AnythingOfType("*domain.URL")).Return(nil)
@@ -92,7 +92,7 @@ func TestShortenURL_InvalidURL(t *testing.T) {
 
 	assert.Error(t, err)
 	assert.Nil(t, url)
-	assert.Equal(t, "invalid url format", err.Error())
+	assert.ErrorIs(t, err, domain.ErrInvalidURL)
 }
 
 func TestResolveURL_Success(t *testing.T) {
@@ -115,4 +115,65 @@ func TestResolveURL_Success(t *testing.T) {
 	assert.Equal(t, "https://www.example.com/target", longURL)
 
 	mockRepo.AssertExpectations(t)
+}
+
+func TestShortenURL_RetriesOnCodeConflict(t *testing.T) {
+	mockRepo := new(MockURLRepository)
+	uc := NewURLUseCase(mockRepo)
+	ctx := context.Background()
+	longURL := "https://www.example.com/collide"
+
+	mockRepo.On("GetByLongURL", ctx, longURL).Return((*domain.URL)(nil), domain.ErrNotFound)
+	mockRepo.On("Create", ctx, mock.AnythingOfType("*domain.URL")).Return(domain.ErrCodeConflict).Twice()
+	mockRepo.On("Create", ctx, mock.AnythingOfType("*domain.URL")).Return(nil).Once()
+
+	url, err := uc.ShortenURL(ctx, longURL)
+
+	assert.NoError(t, err)
+	assert.NotNil(t, url)
+	mockRepo.AssertNumberOfCalls(t, "Create", 3)
+}
+
+func TestShortenURL_GivesUpAfterMaxAttempts(t *testing.T) {
+	mockRepo := new(MockURLRepository)
+	uc := NewURLUseCase(mockRepo)
+	ctx := context.Background()
+	longURL := "https://www.example.com/always-collides"
+
+	mockRepo.On("GetByLongURL", ctx, longURL).Return((*domain.URL)(nil), domain.ErrNotFound)
+	mockRepo.On("Create", ctx, mock.AnythingOfType("*domain.URL")).Return(domain.ErrCodeConflict)
+
+	url, err := uc.ShortenURL(ctx, longURL)
+
+	assert.ErrorIs(t, err, ErrCodeExhausted)
+	assert.Nil(t, url)
+	mockRepo.AssertNumberOfCalls(t, "Create", maxCodeAttempts)
+}
+
+func TestShortenURL_LookupErrorIsReturned(t *testing.T) {
+	mockRepo := new(MockURLRepository)
+	uc := NewURLUseCase(mockRepo)
+	ctx := context.Background()
+	longURL := "https://www.example.com/db-down"
+	boom := errors.New("connection refused")
+
+	mockRepo.On("GetByLongURL", ctx, longURL).Return((*domain.URL)(nil), boom)
+
+	url, err := uc.ShortenURL(ctx, longURL)
+
+	assert.ErrorIs(t, err, boom)
+	assert.Nil(t, url)
+	mockRepo.AssertNotCalled(t, "Create", mock.Anything, mock.Anything)
+}
+
+func TestResolveURL_NotFound(t *testing.T) {
+	mockRepo := new(MockURLRepository)
+	uc := NewURLUseCase(mockRepo)
+	ctx := context.Background()
+
+	mockRepo.On("GetByShortCode", ctx, "missing").Return((*domain.URL)(nil), domain.ErrNotFound)
+
+	_, err := uc.ResolveURL(ctx, "missing")
+
+	assert.ErrorIs(t, err, domain.ErrNotFound)
 }

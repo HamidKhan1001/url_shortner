@@ -6,9 +6,17 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/portfolio/url-shortener/domain"
-	"github.com/portfolio/url-shortener/pkg/base62"
+	"github.com/HamidKhan1001/url_shortner/domain"
+	"github.com/HamidKhan1001/url_shortner/pkg/base62"
 )
+
+const (
+	codeLength      = 7
+	maxCodeAttempts = 5
+)
+
+// ErrCodeExhausted is returned when every generated short code collided.
+var ErrCodeExhausted = errors.New("could not allocate a unique short code")
 
 type urlUseCase struct {
 	urlRepo domain.URLRepository
@@ -24,36 +32,41 @@ func NewURLUseCase(repo domain.URLRepository) domain.URLUseCase {
 func (u *urlUseCase) ShortenURL(ctx context.Context, longURL string) (*domain.URL, error) {
 	// Validate URL
 	if _, err := url.ParseRequestURI(longURL); err != nil {
-		return nil, errors.New("invalid url format")
+		return nil, domain.ErrInvalidURL
 	}
 
-	// Check if long URL already exists
+	// Return the existing short code if this URL was already shortened.
 	existingURL, err := u.urlRepo.GetByLongURL(ctx, longURL)
 	if err == nil && existingURL != nil {
-		return existingURL, nil // Return existing short code
+		return existingURL, nil
 	}
-
-	// Generate a unique short code
-	// In a real high-scale production system, we'd handle collision retries here
-	// or use a distributed ID generator (e.g., Snowflake) to guarantee uniqueness before encoding.
-	// For 62^7 combinations, collisions are incredibly rare.
-	shortCode, err := base62.GenerateRandomString(7)
-	if err != nil {
+	if err != nil && !errors.Is(err, domain.ErrNotFound) {
 		return nil, err
 	}
 
-	newURL := &domain.URL{
-		ShortCode: shortCode,
-		LongURL:   longURL,
-		CreatedAt: time.Now(),
-	}
+	// Codes are random, so a collision is possible but rare (62^7 combinations).
+	// The unique index is the source of truth: on conflict, retry with a new code.
+	for attempt := 0; attempt < maxCodeAttempts; attempt++ {
+		shortCode, err := base62.GenerateRandomString(codeLength)
+		if err != nil {
+			return nil, err
+		}
 
-	// Save to Repository
-	if err := u.urlRepo.Create(ctx, newURL); err != nil {
-		return nil, err
-	}
+		newURL := &domain.URL{
+			ShortCode: shortCode,
+			LongURL:   longURL,
+			CreatedAt: time.Now(),
+		}
 
-	return newURL, nil
+		err = u.urlRepo.Create(ctx, newURL)
+		if err == nil {
+			return newURL, nil
+		}
+		if !errors.Is(err, domain.ErrCodeConflict) {
+			return nil, err
+		}
+	}
+	return nil, ErrCodeExhausted
 }
 
 func (u *urlUseCase) ResolveURL(ctx context.Context, shortCode string) (string, error) {

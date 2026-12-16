@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"time"
@@ -24,10 +26,24 @@ func NewPostgresRedisRepo(db *gorm.DB, cache *redis.Client) domain.URLRepository
 	}
 }
 
+func hashURL(longURL string) string {
+	sum := sha256.Sum256([]byte(longURL))
+	return hex.EncodeToString(sum[:])
+}
+
 func (r *postgresRedisRepo) Create(ctx context.Context, url *domain.URL) error {
+	h := hashURL(url.LongURL)
+	url.LongURLHash = &h
+
 	// Insert into PostgreSQL
 	if err := r.db.WithContext(ctx).Create(url).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			// Two unique indexes can fire: short_code (retry with a new code) or
+			// long_url_hash (someone stored this URL first, so use their row).
+			var n int64
+			if cErr := r.db.WithContext(ctx).Model(&domain.URL{}).Where("long_url_hash = ?", h).Count(&n).Error; cErr == nil && n > 0 {
+				return domain.ErrURLExists
+			}
 			return domain.ErrCodeConflict
 		}
 		return err
@@ -84,7 +100,11 @@ func (r *postgresRedisRepo) GetByLongURL(ctx context.Context, longURL string) (*
 
 	// 2. Cache Miss - Get from Database
 	var url domain.URL
-	if err := r.db.WithContext(ctx).Where("long_url = ?", longURL).First(&url).Error; err != nil {
+	// Match on the indexed hash; "long_url_hash IS NULL AND long_url = ?" covers rows
+	// written before the hash column existed.
+	if err := r.db.WithContext(ctx).
+		Where("long_url_hash = ? OR (long_url_hash IS NULL AND long_url = ?)", hashURL(longURL), longURL).
+		First(&url).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, domain.ErrNotFound
 		}

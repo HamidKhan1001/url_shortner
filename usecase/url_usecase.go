@@ -62,6 +62,10 @@ func (u *urlUseCase) ShortenURL(ctx context.Context, longURL string) (*domain.UR
 		if err == nil {
 			return newURL, nil
 		}
+		if errors.Is(err, domain.ErrURLExists) {
+			// A concurrent request stored this URL first; return its code.
+			return u.urlRepo.GetByLongURL(ctx, longURL)
+		}
 		if !errors.Is(err, domain.ErrCodeConflict) {
 			return nil, err
 		}
